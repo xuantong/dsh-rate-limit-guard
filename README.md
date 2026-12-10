@@ -85,6 +85,76 @@ dsh plugin --profile desktop add dsh-rate-limit-guard
 
 本地开发用 junction 链接源码：把 `%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-rate-limit-guard` 指向本目录，再把包名加进该 profile `package.json` 的 `dsh.profile.bundles`。
 
+## 插件注册与发布要求
+
+本插件是**纯宿主 bundle**（没有 `dsh.client`，不在 Web 界面注入任何东西）。要让 DSH 认它、让市场能装它，需要满足下面几条。
+
+### 1. 包清单（`package.json`）
+
+| 字段 | 要求 | 本仓库 |
+|---|---|---|
+| `name` | npm 上唯一的**无 scope** 包名；市场不收录 `@deepseek-ai/*` | `dsh-rate-limit-guard` |
+| `type` | `module`（ESM） | ✅ |
+| `main` / `exports` | 指向实现入口 | `lib/index.js` |
+| `dsh.bundle.patch` | **必填**，指向补丁文件，且该文件必须在发布包里 | `./cordis.patch.yml` |
+| `peerDependencies["@deepseek-ai/cordis"]` | 对齐目标 DSH 版本的 cordis | `4.0.4` |
+| `files` | 必须包含 `lib/` 与补丁文件 | `lib/*.js`、`cordis.patch.yml`、`README.md` |
+
+`dsh.bundle.patch` 是 DSH 判断“这是个插件”的唯一依据；市场的静态校验只读 `package.json` 和补丁文件是否在同一棵 Git tree 里，**不执行任何代码**。
+
+### 2. 补丁文件（`cordis.patch.yml`）
+
+顶层是 YAML 数组，至少一条 `insert`，行里写 `id` / `name` / 可选 `config`：
+
+```yaml
+- insert:
+    - id: rate-limit-guard          # 加载器行 id：profile 用这个 id 覆盖配置
+      name: dsh-rate-limit-guard    # 必须等于包名，写错加载失败
+      config:
+        policy: auto
+```
+
+- 同一 `id` 只插入一次；
+- profile 侧覆盖配置时复用同一个 id：
+
+  ```yaml
+  - id: rate-limit-guard
+    name: dsh-rate-limit-guard
+    config:
+      policy: qwen-token-plan
+  ```
+
+  `config` 是**整体替换**而不是深合并，所以覆盖时要把需要的字段写全。
+
+### 3. 运行时契约
+
+- 导出 `apply(ctx, config)`、`name`、`inject`、`Config` 四个符号；
+- 本插件 `inject = []`：只挂扩展点，`tokenMeter` / `compaction` 通过 `ctx.get()` 按需取用，不强制依赖宿主服务；
+- 配置错误快速失败：未知 `policy` 直接抛错（插件显示为 failed，而不是静默不生效）。
+
+### 4. 发布
+
+```powershell
+npm publish
+```
+
+发布之后：
+
+1. 给 GitHub 仓库加 **`dsh-plugin`** topic —— 1024 Store 的自动收集据此抓取，静态校验只看清单与补丁文件；
+2. 可选、但进站更快：向 [imsai-sh/awesome-deepseek-harness-plugins](https://github.com/imsai-sh/awesome-deepseek-harness-plugins) 提一个**只包含一个** `catalog/plugins/<owner>--<repo>.json` 的 PR，换取分类与中文简介。
+
+### 5. 安装后自检
+
+```powershell
+dsh plugin --profile desktop add dsh-rate-limit-guard
+```
+
+重启后日志里应出现：
+
+```
+rate-limit-guard: policy "auto" —按 provider 自动套用 deepseek / qwen-token-plan 预设
+```
+
 ## 验证
 
 ```powershell
