@@ -1,0 +1,43 @@
+{
+	"name": "dsh-rate-limit-guard",
+	"version": "0.1.0",
+	"description": "DSH 宿主侧插件：给模型接口的限流（429 / QUOTA / RATE_LIMIT）套一层可选择的处理策略——内置 off / auto / deepseek / qwen-token-plan / generic 五套预设，用户只选策略名即可决定等待窗口、重试预算与是否先压缩上下文",
+	"type": "module",
+	"main": "lib/index.js",
+	"exports": {
+		".": "./lib/index.js",
+		"./policies": "./lib/policies.js",
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"lib/*.js",
+		"cordis.patch.yml",
+		"README.md"
+	],
+	"keywords": [
+		"dsh",
+		"dsh-plugin",
+		"deepseek-harness",
+		"rate-limit",
+		"throttle",
+		"retry",
+		"compaction",
+		"deepseek",
+		"qwen"
+	],
+	"scripts": {
+		"test": "node test/smoke.mjs"
+	},
+	"license": "MIT",
+	"dsh": {
+		"bundle": {
+			"patch": "./cordis.patch.yml"
+		}
+	},
+	"peerDependencies": {
+		"@deepseek-ai/cordis": "4.0.4"
+	},
+	"dependencies": {
+		"@deepseek-ai/schemastery": "3.19.0"
+	}
+}

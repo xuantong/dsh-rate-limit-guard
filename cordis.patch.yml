@@ -1,0 +1,19 @@
+# dsh-rate-limit-guard bundle patch：宿主半边（无 dsh.client，纯服务端行为）。
+# 一行两用：把插件插入 profile 的加载树、给出默认策略。
+# profile 的 cordis.patch.yml 可以用同样的 id 覆盖这里的任何字段。
+#
+# policy 可选值（详见 lib/policies.js）：
+#   off               关闭，行为与未安装一致
+#   auto              按失败请求的 provider 名自动套用 deepseek / qwen-token-plan
+#   deepseek          DeepSeek 官方路由：60s 窗口、3 次预算、30 万 token 起压缩
+#   qwen-token-plan   千问 Token Plan：60s 窗口、4 次预算、25 万 token 起压缩
+#   generic           其他网关：必须自己填 providers
+#
+# 可选覆盖（0 / 空数组 = 沿用预设）：
+#   providers / windowMs / maxRetries / minDelayMs / maxDelayMs
+#   compactOnQuota (false 只关压缩) / compactThresholdTokens
+- insert:
+    - id: rate-limit-guard
+      name: dsh-rate-limit-guard
+      config:
+        policy: auto

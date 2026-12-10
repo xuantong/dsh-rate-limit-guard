@@ -1,0 +1,21 @@
+# deps are resolved by the DSH profile; the repo does not ship node_modules
+node_modules/
+
+# build and temporary artifacts
+dist/
+build/
+*.tgz
+*.log
+npm-debug.log*
+
+# editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# local config and secrets
+.env
+.env.*
+*.local
