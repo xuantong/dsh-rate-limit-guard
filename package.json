@@ -25,6 +25,14 @@
 		"deepseek",
 		"qwen"
 	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/xuantong/dsh-rate-limit-guard.git"
+	},
+	"homepage": "https://github.com/xuantong/dsh-rate-limit-guard#readme",
+	"bugs": {
+		"url": "https://github.com/xuantong/dsh-rate-limit-guard/issues"
+	},
 	"scripts": {
 		"test": "node test/smoke.mjs"
 	},
