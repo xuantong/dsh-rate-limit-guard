@@ -1,0 +1,12 @@
+﻿{
+	"$schema": "../schema/plugin.schema.json",
+	"id": "xuantong/dsh-rate-limit-guard",
+	"name": "dsh-rate-limit-guard",
+	"repository": "https://github.com/xuantong/dsh-rate-limit-guard",
+	"category": "tools",
+	"description": {
+		"en": "Handles provider throttling failures (429 / QUOTA / RATE_LIMIT) through selectable policies. Built-in presets for DeepSeek and Qwen Token Plan wait for the per-minute window, bound the retry budget, and can compact the session context once before retrying.",
+		"zh": "把模型接口的限流失败（429 / QUOTA / RATE_LIMIT）套上可选择的处理策略：内置 DeepSeek 与千问 Token Plan 预设，按分钟窗口等待、限制重试预算，并可在上下文过大时先压缩一次再重试。"
+	},
+	"added": "2026-12-13"
+}

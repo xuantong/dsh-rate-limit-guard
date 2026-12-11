@@ -77,9 +77,19 @@ DSH 把限流报成两种完全不同的 code：
 
 ## 安装
 
+发布到 npm 之后按包名装：
+
 ```powershell
 dsh plugin --profile desktop add dsh-rate-limit-guard
 ```
+
+**还没有 npm 包时**（仓库已公开、包名未发布），可以直接从 GitHub 的 tag 归档安装，不需要 npm 账号：
+
+```powershell
+dsh plugin --profile desktop add "https://github.com/xuantong/dsh-rate-limit-guard/archive/refs/tags/v0.1.0.tar.gz"
+```
+
+这条路径是 `npm install <tarball URL>` 能解析的规格，pnpm 同样接受；安装时会把 `lib/`、`cordis.patch.yml` 一起装进来，并解析 `dependencies` 里的 `@deepseek-ai/schemastery`（已实测可用）。
 
 装完重启 DSH Desktop（bundle 列表在启动时读取）。
 
