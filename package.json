@@ -1,6 +1,6 @@
 {
 	"name": "dsh-rate-limit-guard",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "DSH 宿主侧插件：给模型接口的限流（429 / QUOTA / RATE_LIMIT）套一层可选择的处理策略——内置 off / auto / deepseek / qwen-token-plan / generic 五套预设，用户只选策略名即可决定等待窗口、重试预算与是否先压缩上下文",
 	"type": "module",
 	"main": "lib/index.js",
