@@ -1,105 +1,138 @@
 # dsh-rate-limit-guard
 
-给模型接口的**限流**（429 / `QUOTA` / `RATE_LIMIT`）套一层可选择的处理策略：等多久、等几次、要不要先压缩上下文。你只选一个策略名，参数由预设给。
+**一句话：AI 干到一半被服务商「限流」打断时，这个插件替你等一会儿、必要时把对话瘦身，然后接着干——而不是直接报错收场。**
 
-## 它解决什么
+装上默认就生效，不用配置。
 
-DSH 把限流报成两种完全不同的 code：
+## 你遇到过的情况
 
-| 上游 | DSH 分类 | 默认行为 |
-|---|---|---|
-| 429 + `insufficient_quota` / `Allocated quota exceeded`（百炼 Token Plan） | 终态 `QUOTA` | `dsh-llm-retry` 不接管 → 回合直接结束，界面显示「额度已用尽」 |
-| 429 + 普通限速措辞 | `RATE_LIMIT` | `dsh-llm-retry` 短退避重试 5 次（500ms 起，上限 10s） |
-| 上下文超窗 | `CONTEXT_WINDOW_EXCEEDED` | `dsh-compaction-basic` 压缩后重试 |
+用 DeepSeek Harness 跑长任务时，聊天突然停住，冒出一句：
 
-第二行的问题不是“不重试”，而是**退避尺度不对**：限流窗口是 60 秒，10 秒上限的重试全落在同一个窗口里，白烧 5 次预算。第一行干脆不重试。
+> 当前请求的额度已用尽
 
-两者本质都是“等窗口过去再来”，但每家的窗口、预算、减负方式不一样，所以本插件把这件事做成**策略**，而不是写死在某一个 provider 上。
+或者重试延迟几十秒后还是失败。这多半**不是钱用完了**，而是服务商的「每分钟用量限制」：一分钟内发的 token 太多，它让你歇一分钟再来。可 DSH 默认不认识这种「歇一会儿就好」的错误——要么直接终止，要么用几秒钟的短间隔瞎重试，全撞在同一个限制窗口里。
 
-## 策略
+本插件补上这块：
 
-| policy | 管谁 | 认哪些失败 | 等待 | 预算 | 压缩 |
-|---|---|---|---|---|---|
-| `off` | — | — | — | — | — |
-| `auto` | 按 provider 名自动匹配下面两套 | — | — | — | — |
-| `deepseek` | `deepseek-account` / `deepseek` / `deepseek-api` | `QUOTA`（限速措辞）、`RATE_LIMIT` | 对齐 60s 窗口，2s–180s | 3 次 | > 30 万 token 先压一次 |
-| `qwen-token-plan` | `qianwen-token-plan` / `qwen-token-plan` | `QUOTA` + TPM 措辞 | 对齐 60s 窗口，1s–300s | 4 次 | > 25 万 token 先压一次 |
-| `generic` | 你自己填（必填） | `QUOTA` + TPM 措辞 | 对齐 60s 窗口，1s–120s | 2 次 | 关 |
+1. **认出限流**——只认「等一等就能好」的那几种报错；真正的欠费、封号照样正常报错，不会被掩盖；
+2. **等对时间**——算准下一个分钟窗口再重试，不浪费次数；
+3. **必要时瘦身**——如果你的对话已经大到「一发出去就顶满配额」，它会先触发一次官方的上下文压缩（相当于自动 `/compact`），把几十万字的历史换成摘要，之后每步都变小；
+4. **有节制**——同一步最多等 3–4 次，等不到就交回正常报错流程，绝不无限循环。
 
-`auto` 是默认值：失败请求的 provider 命中哪套预设就用哪套，都匹配不上就原样放行——装上即生效，也不会碰你其他模型。
+## 安装
 
-## 处理流程
-
-命中策略后：
-
-```
-429 → 记 llm/retry（可重放）→ 等到下一个窗口边界 → tokenMeter 量上下文
-    → 超过策略阈值：compactIfNeeded(agent, 'context-overflow') 压一次
-    → 返回 { kind: 'retry' }，这一步带的是压缩后的历史
+```powershell
+dsh plugin --profile desktop add dsh-rate-limit-guard
 ```
 
-**压缩刻意放在等待之后**：摘要请求本身要重发一遍上下文，先压等于让摘要自己撞限流；等窗口清空再压，压完的重试是小请求。
+装完**重启 DSH Desktop** 即可。日志里看到这一行就说明生效了：
 
-## 配置
+```
+rate-limit-guard: policy "auto" —按 provider 自动套用 deepseek / qwen-token-plan 预设
+```
 
-最小配置只有一行：
+## 使用：你只需要选一个策略
+
+默认 `auto`：看报错来自哪家模型，自动用对应的处理方式。**大多数人什么都不用改。**
+
+想指定的话，在 profile 的 `cordis.patch.yml` 里写一行：
 
 ```yaml
 - id: rate-limit-guard
   name: dsh-rate-limit-guard
   config:
-    policy: deepseek        # 或 qwen-token-plan / auto / generic / off
+    policy: deepseek     # 换成你用的那家
 ```
 
-需要偏离预设时逐字段覆盖（`0` / 空数组表示沿用预设；`maxRetries: 0` 例外，表示关闭本策略）：
+| 你用的模型 | policy 填 | 效果 |
+|---|---|---|
+| DeepSeek 官方 | `deepseek` | 等到下一分钟，最多试 3 次；对话超过 30 万 token 先瘦身 |
+| 千问 Token Plan / 百炼 | `qwen-token-plan` | 等到下一分钟，最多试 4 次；对话超过 25 万 token 先瘦身 |
+| 不确定 / 混着用 | `auto`（默认） | 按报错来源自动选上面两套 |
+| 自建网关、中转站 | `generic` | 保守模式：最多 2 次，不自动瘦身；需自己填 `providers` |
+| 不想要这个功能 | `off` | 等于没装 |
+
+> 「provider」指你在 DSH 设置里那条**接口线路**的名字（比如 `deepseek-account`、`qianwen-token-plan`），不是模型名。`auto` 认得官方线路；自建线路用 `generic` 并把线路名填进 `providers`。
+
+## 生效时你会看到什么
+
+聊天里出现重试提示（和 DSH 自带的重试提示同款），日志依次是：
+
+```
+rate-limit-guard: provider "qianwen-token-plan" throttled; policy "qwen-token-plan" waits 50654 ms (attempt 1/4)
+rate-limit-guard: context is ~508000 tokens (threshold 250000); compacting once before retrying
+rate-limit-guard: compaction freed the context; retrying step on the reduced surface
+```
+
+翻译成人话：**「被限流了，等 50 秒 → 对话太大了，先压缩一次 → 压完了，用瘦身后的对话重试」**。
+
+为什么先等再压？压缩本身也要把整段对话发给模型做摘要——不等窗口清空就压，摘要请求自己也会被限流。
+
+## 常见问题
+
+**会不会把真正的欠费也当成限流一直重试？**
+不会。真正的余额不足、欠费、封号有各自的报错措辞，插件只认「每分钟限流」那几种写法，其余原样放行。
+
+**瘦身（压缩）免费吗？**
+不免费。压缩要发一次和对话差不多大的摘要请求，会消耗配额。它把「反复失败干不下去」变成「贵一次但能继续」。真正的省钱办法还是别让对话长到几十万 token：独立任务开新会话、大任务拆开跑。
+
+**改了配置怎么生效？**
+重启 DSH Desktop，或在插件页里重新加载本插件。
+
+**和其他重试插件冲突吗？**
+不要和同类插件（比如 dsh-tpm-quota-retry）同时装：都挂在同一个错误处理点上，先装的生效，后装的永远轮不到。
+
+**自建网关怎么配？**
+
+```yaml
+- id: rate-limit-guard
+  name: dsh-rate-limit-guard
+  config:
+    policy: generic
+    providers: [my-gateway]        # 你的线路名
+    maxRetries: 2
+```
+
+## 进阶：逐项微调
+
+预设不合适时可以覆盖单个参数（写在同一个 `config` 里）：
+
+| 字段 | 含义 | 不填时 |
+|---|---|---|
+| `providers` | 生效的线路名列表 | 用预设 |
+| `windowMs` | 限流窗口宽度（毫秒），默认按 60 秒对齐 | 用预设 |
+| `maxRetries` | 同一步最多等几次；填 `0` = 关闭本策略 | 用预设 |
+| `minDelayMs` / `maxDelayMs` | 单次等待的下限 / 上限 | 用预设 |
+| `compactOnQuota` | `false` = 只等待、不瘦身 | `true` |
+| `compactThresholdTokens` | 对话超过多少 token 才瘦身 | 用预设 |
+| `enabled` | 总开关 | `true` |
+
+例：千问线路，但只等 2 次、40 万 token 才瘦身：
 
 ```yaml
 - id: rate-limit-guard
   name: dsh-rate-limit-guard
   config:
     policy: qwen-token-plan
-    providers: [my-qwen-gateway]
-    windowMs: 30000
     maxRetries: 2
     compactThresholdTokens: 400000
 ```
 
-| 字段 | 默认 | 含义 |
-|---|---|---|
-| `policy` | `auto` | 策略名 |
-| `enabled` | `true` | 总开关 |
-| `providers` | 预设 | provider 白名单（路由 id，不是模型 id） |
-| `windowMs` | 预设 | 限流窗口宽度 |
-| `maxRetries` | 预设 | 同一 `(provider, turn, step)` 的最大等待次数 |
-| `minDelayMs` / `maxDelayMs` | 预设 | 单次等待的上下限 |
-| `compactOnQuota` | `true` | 是否允许“先压再试” |
-| `compactThresholdTokens` | 预设 | 上下文超过多少 token 才压 |
+注意：`config` 覆盖是**整体替换**，把你需要的字段写全。
 
-## 安装
+## 已知限制
 
-发布到 npm 之后按包名装：
+- `auto` 只认官方线路名；自建线路用 `generic` + `providers`。
+- 等待次数记在内存里，重启后重新计数（不影响安全性，最多多等一轮）。
+- 瘦身失败（摘要也被限流、或没有可压缩内容）时自动退回「只等待重试」，不会让回合失败。
+- 瘦身最多每步一次，不会反复压缩。
 
-```powershell
-dsh plugin --profile desktop add dsh-rate-limit-guard
-```
+---
 
-**还没有 npm 包时**（仓库已公开、包名未发布），可以直接从 GitHub 的 tag 归档安装，不需要 npm 账号：
+<details>
+<summary><b>开发者参考：注册要求、发布流程、实现细节</b>（普通用户不用看）</summary>
 
-```powershell
-dsh plugin --profile desktop add "https://github.com/xuantong/dsh-rate-limit-guard/archive/refs/tags/v0.1.0.tar.gz"
-```
-
-这条路径是 `npm install <tarball URL>` 能解析的规格，pnpm 同样接受；安装时会把 `lib/`、`cordis.patch.yml` 一起装进来，并解析 `dependencies` 里的 `@deepseek-ai/schemastery`（已实测可用）。
-
-装完重启 DSH Desktop（bundle 列表在启动时读取）。
-
-本地开发用 junction 链接源码：把 `%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-rate-limit-guard` 指向本目录，再把包名加进该 profile `package.json` 的 `dsh.profile.bundles`。
-
-## 插件注册与发布要求
-
-本插件是**纯宿主 bundle**（没有 `dsh.client`，不在 Web 界面注入任何东西）。要让 DSH 认它、让市场能装它，需要满足下面几条。
-
-### 1. 包清单（`package.json`）
+### 包清单（`package.json`）
 
 | 字段 | 要求 | 本仓库 |
 |---|---|---|
@@ -110,11 +143,11 @@ dsh plugin --profile desktop add "https://github.com/xuantong/dsh-rate-limit-gua
 | `peerDependencies["@deepseek-ai/cordis"]` | 对齐目标 DSH 版本的 cordis | `4.0.4` |
 | `files` | 必须包含 `lib/` 与补丁文件 | `lib/*.js`、`cordis.patch.yml`、`README.md` |
 
-`dsh.bundle.patch` 是 DSH 判断“这是个插件”的唯一依据；市场的静态校验只读 `package.json` 和补丁文件是否在同一棵 Git tree 里，**不执行任何代码**。
+`dsh.bundle.patch` 是 DSH 判断「这是个插件」的唯一依据；市场的静态校验只读 `package.json` 和补丁文件是否在同一棵 Git tree 里，**不执行任何代码**。
 
-### 2. 补丁文件（`cordis.patch.yml`）
+### 补丁文件（`cordis.patch.yml`）
 
-顶层是 YAML 数组，至少一条 `insert`，行里写 `id` / `name` / 可选 `config`：
+顶层是 YAML 数组，至少一条 `insert`：
 
 ```yaml
 - insert:
@@ -124,62 +157,52 @@ dsh plugin --profile desktop add "https://github.com/xuantong/dsh-rate-limit-gua
         policy: auto
 ```
 
-- 同一 `id` 只插入一次；
-- profile 侧覆盖配置时复用同一个 id：
+同一 `id` 只插入一次；profile 覆盖配置时复用同一个 id，`config` 整体替换而非深合并。
 
-  ```yaml
-  - id: rate-limit-guard
-    name: dsh-rate-limit-guard
-    config:
-      policy: qwen-token-plan
-  ```
+### 运行时契约
 
-  `config` 是**整体替换**而不是深合并，所以覆盖时要把需要的字段写全。
+- 导出 `apply(ctx, config)`、`name`、`inject`、`Config`；
+- `inject = []`：只挂 `agent/request-error` waterfall，`tokenMeter` / `compaction` 通过 `ctx.get()` 按需取用（先 `agent.ctx` 再宿主 ctx，兼容 preset 隔离 realm）；
+- 未知 `policy` 加载时抛错，插件显示为 failed 而不是静默不生效。
 
-### 3. 运行时契约
+### 实现要点
 
-- 导出 `apply(ctx, config)`、`name`、`inject`、`Config` 四个符号；
-- 本插件 `inject = []`：只挂扩展点，`tokenMeter` / `compaction` 通过 `ctx.get()` 按需取用，不强制依赖宿主服务；
-- 配置错误快速失败：未知 `policy` 直接抛错（插件显示为 failed，而不是静默不生效）。
+- 匹配：`QUOTA` 需二次过措辞筛（`Allocated quota exceeded` / `You exceeded your current quota`），欠费措辞放行；`RATE_LIMIT` 在 deepseek 策略下直接接管（`dsh-llm-retry` 的短退避耗尽后）；
+- 等待：对齐 `windowMs` 边界，第 n 次多等 n-1 个窗口，`providerRetryAfterMs` 优先；可取消，释放时中止在途等待；
+- 压缩：`compactIfNeeded(agent, 'context-overflow')`，用 `surface.replaceGeneration` 前进判定生效；每 `(provider, turn, step)` 至多一次；
+- 记账：先持久 `llm/retry` 再等待，重试开始补 `llm/retry-started`，与 `dsh-llm-retry` 同款可重放契约。
 
-### 4. 发布
+### 发布
 
 ```powershell
-npm publish
+npm publish        # 账号开了 2FA 时需 npm stage publish + approve
 ```
 
-发布之后：
+发布后给 GitHub 仓库加 **`dsh-plugin`** topic（1024 Store 自动收集的依据）；想立刻进站可向
+[imsai-sh/awesome-deepseek-harness-plugins](https://github.com/imsai-sh/awesome-deepseek-harness-plugins)
+提一个只含 `catalog/plugins/xuantong--dsh-rate-limit-guard.json` 的 PR（本仓库 `market/` 目录有现成条目）。
 
-1. 给 GitHub 仓库加 **`dsh-plugin`** topic —— 1024 Store 的自动收集据此抓取，静态校验只看清单与补丁文件；
-2. 可选、但进站更快：向 [imsai-sh/awesome-deepseek-harness-plugins](https://github.com/imsai-sh/awesome-deepseek-harness-plugins) 提一个**只包含一个** `catalog/plugins/<owner>--<repo>.json` 的 PR，换取分类与中文简介。
-
-### 5. 安装后自检
+### 测试
 
 ```powershell
-dsh plugin --profile desktop add dsh-rate-limit-guard
+node test/smoke.mjs    # 36 项
 ```
 
-重启后日志里应出现：
+覆盖：策略解析（预设/覆盖/未知/auto 匹配）、匹配层（TPM 措辞、欠费放行、RATE_LIMIT、畸形负载）、等待层（窗口对齐、providerRetryAfterMs）、接管路径（事件顺序、预算、换 step 重置、白名单放行）、压缩路径（阈值、每步一次、失败降级、无后端）、取消与释放。
 
-```
-rate-limit-guard: policy "auto" —按 provider 自动套用 deepseek / qwen-token-plan 预设
-```
-
-## 验证
+### 不发布 npm 时的安装方式
 
 ```powershell
-node test/smoke.mjs
+dsh plugin --profile desktop add "https://github.com/xuantong/dsh-rate-limit-guard/archive/refs/tags/v0.1.0.tar.gz"
 ```
 
-覆盖：策略解析（预设/覆盖/未知策略/auto 匹配）、匹配层（TPM 措辞、欠费措辞放行、`RATE_LIMIT`、畸形负载）、等待层（窗口对齐、`providerRetryAfterMs`）、接管路径（事件顺序、预算、换 step 重置、白名单放行）、压缩路径（阈值、每步一次、失败降级、无后端）、取消与释放。
+pnpm 接受 tarball URL 规格，`lib/` 与补丁一起装入，依赖正常解析（已实测）。
 
-## 已知限制
+### 本地开发
 
-- `auto` 只认表里列出的官方路由 id；自建网关请用 `generic` 并填 `providers`。
-- 策略在插件加载时解析；换策略需要重启（或在插件页重新加载）。
-- 压缩要发一次约「上下文规模」的摘要请求，吃的是同一个配额：它把「无限 429」变成「一次昂贵但能继续」，不是免费。
-- 压缩失败（摘要同样被限流、或没有可压缩范围）只降级为纯等待重试，不会让回合失败。
-- 预算账本在内存里（以 session 为弱键）；进程重启后同一步骤重新计数。
+junction 链接源码：把 `%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-rate-limit-guard` 指向本目录，再把包名加进该 profile `package.json` 的 `dsh.profile.bundles`。
+
+</details>
 
 ## 许可
 
